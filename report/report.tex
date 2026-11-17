@@ -1,0 +1,90 @@
+% MScAC Internship Research Report.
+% Built from the MScAC final report template, which uses the ut-thesis class:
+% https://www.ctan.org/tex-archive/macros/latex/contrib/ut-thesis/
+
+\documentclass{ut-thesis}
+
+\usepackage{amsmath}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{hyperref} % MUST stay the last package loaded.
+
+% Title page layout from the MScAC template.
+\makeatletter
+\newcommand*{\partner}[1]{\gdef\@partner{#1}}
+\newcommand*{\academicsupervisor}[1]{\gdef\@academicsupervisor{#1}}
+\newcommand*{\industrialsupervisor}[1]{\gdef\@industrialsupervisor{#1}}
+\renewcommand*{\maketitle}%
+	{\thispagestyle{empty}
+		\begin{center}
+		\large
+		\singlespacing
+		\null
+		\vfill
+		\textsc{\@title}
+		\vfill
+		by
+		\vfill
+		{\@author}
+		\vfill
+		\vfill
+		{\@partner}\\[1ex]
+		Academic Supervisor: {\@academicsupervisor}\\[1ex]
+		Industrial Supervisor: {\@industrialsupervisor}
+		\vfill
+		\vfill
+		A report submitted in conformity with the requirements\\
+		for the degree of {\@degree}\\[1ex]
+		{\@deptpre} {\@deptname}\\
+		University of Toronto\\
+		\vfill
+		{\@copyrighttext}
+		\end{center}
+	{{\pagestyle{empty}\ocleardoublepage}}
+}
+\makeatother
+
+% TODO: Replace the placeholders below.
+\title{Title of the Project}
+\author{Your Name}
+\date{\today}
+\degree{Master of Science in Applied Computing}
+\department{Computer Science}
+\gradyear{YYYY}
+\partner{Partner Company}
+\academicsupervisor{Academic Supervisor(s)}
+\industrialsupervisor{Industrial Supervisor(s)}
+
+\renewcommand{\bibname}{References}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\end{abstract}
+
+\chapter*{Acknowledgements}
+
+\tableofcontents
+
+\chapter{Background Information}
+\label{ch:background}
+
+\chapter{Research Goals and Outcomes}
+\label{ch:goals}
+
+\chapter{Methodologies}
+\label{ch:methodologies}
+
+\chapter{Results and Discussions}
+\label{ch:results}
+
+\chapter{Conclusions and Future Research Plans}
+\label{ch:conclusions}
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\appendix
+
+\end{document}

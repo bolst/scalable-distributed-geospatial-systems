@@ -1,3 +1,17 @@
 .DS_Store
 
 private/
+
+# LaTeX build output (report PDF is committed)
+report/build/
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.lof
+*.lot
