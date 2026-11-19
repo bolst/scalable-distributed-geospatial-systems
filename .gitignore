@@ -1,6 +1,7 @@
 .DS_Store
 
 private/
+docs/
 
 # LaTeX build output (report PDF is committed)
 report/build/

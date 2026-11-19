@@ -55,10 +55,10 @@ References and appendices follow the chapters.
 - Back every factual claim about prior work with a citation.
 - Never fabricate results, numbers, citations, or quotes. Leave a `% TODO:` comment where content is missing.
 
-Open decisions for the author (ask before choosing):
+Settled decisions:
 
-- First person ("I" or "we") or impersonal voice.
-- Final citation style. `plain` is a placeholder that matches the example report.
+- Voice: use "we". MUST NOT use "I". In Chapter 1, credit work by name or role ("the author", "a teammate") so each person's contribution stays clear.
+- Citation style: `plain` (numbered, sorted by author), matching the example report.
 
 ## LaTeX conventions
 
