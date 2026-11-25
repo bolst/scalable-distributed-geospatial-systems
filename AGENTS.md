@@ -39,7 +39,7 @@ These rules come from the MScAC writing guide in `private/`.
 
 Chapters and what each MUST cover:
 
-1. **Background Information**: what the company does and why; the overall problem and how it serves the company's goals; the specific piece the author worked on; the author's exact role, with credit to each teammate's contribution.
+1. **Background Information**: what the company does and why; the overall problem and how it serves the company's goals; the specific piece the author worked on; the author's exact role. Attribution of each person's contribution applies only when several MScAC students share a project; this project had one, so the report does not credit teammates.
 2. **Research Goals and Outcomes**: the research goals, why they matter, and formal problem definitions; how the goals were met, including any change from the initial goals; a literature review that shows the novelty of the work.
 3. **Methodologies**: the research done and methods used; the implementation and algorithm choices, in enough detail to repeat the work; the purpose of each step, with references to prior work.
 4. **Results and Discussions**: key findings, most important first. For each result, state the purpose, the experimental approach, the results, and their interpretation. Figures and tables MUST make sense without the text.
@@ -57,7 +57,7 @@ References and appendices follow the chapters.
 
 Settled decisions:
 
-- Voice: use "we". MUST NOT use "I". In Chapter 1, credit work by name or role ("the author", "a teammate") so each person's contribution stays clear.
+- Voice: use "we". MUST NOT use "I". Never refer to the writer as "the author" in the report; use "we" throughout, including Chapter 1.
 - Citation style: `plain` (numbered, sorted by author), matching the example report.
 
 ## LaTeX conventions

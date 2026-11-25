@@ -4,9 +4,25 @@
 
 \documentclass{ut-thesis}
 
+% Body line spacing 1.15; the class's abstract environment stays double spaced.
+\AtBeginDocument{\setstretch{1.15}}
 \usepackage{amsmath}
 \usepackage{graphicx}
 \graphicspath{{figures/}}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots}
+\usepackage{enumitem}
+\usepackage{titlesec}
+% Chapters run on without a page break and use a compact heading.
+\titleclass{\chapter}{straight}
+% Headings at about 80% of the class sizes: chapter 17.28pt -> 13.8pt, section 14.4pt -> 11.5pt.
+\titleformat{\chapter}{\normalfont\fontsize{13.8}{16.5}\selectfont\bfseries}{\thechapter}{1em}{}
+\titleformat{\section}{\normalfont\fontsize{11.5}{14}\selectfont\bfseries}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{1em}{}
+\titlespacing*{\chapter}{0pt}{2ex plus 1ex}{1.5ex plus .5ex}
 \usepackage{hyperref} % MUST stay the last package loaded.
 
 % Title page layout from the MScAC template.
@@ -44,7 +60,6 @@
 }
 \makeatother
 
-% TODO: Replace the placeholders below.
 \title{Scalable Geospatial Data Management for Large Distributed IoT Systems}
 \author{Nic Bolton}
 \date{\today}
@@ -61,26 +76,285 @@
 \maketitle
 
 \begin{abstract}
+% TODO: Add the shared opening on geospatial data management at Geotab and the sharding project's problem, method, and results once its content is available.
+Geotab's MapServer service matches Global Positioning System (GPS) points from connected vehicles to roads.
+Inside each map layer, a QuadTree indexed the road geometries.
+Across a sample of production GPS points, it ran about 1,450 geometry tests for each road it returned.
+This work drives central processing unit (CPU) use, and through autoscaling, compute cost.
+We replaced it with a Sort-Tile-Recursive (STR) packed R-tree and compared the two indexes on production road layers, with reproducible replays of production GPS points and with load tests.
+The R-tree cut mean index search time by 91.9\% and geometry tests per returned road by 99.5\%.
+At equal load it used 62--70\% less CPU, and on the same machine it served 400 requests per second where the QuadTree levelled off near 220.
+Its output matched the QuadTree's apart from rare exact ties in map matching, and no speeding event changed when one month of one customer's data was reprocessed.
+The R-tree now runs in production in all regions.
 \end{abstract}
 
 \chapter*{Acknowledgements}
+% TODO: Write the acknowledgements, or remove this chapter.
+% TODO: Check whether a funder, such as Mitacs, requires a formal acknowledgement.
 
 \tableofcontents
+\clearpage
 
 \chapter{Background Information}
 \label{ch:background}
 
+Geotab Inc.\ is a global telematics company of about 2,000 people, based in Oakville, Ontario.
+Its devices collect location, engine, and vehicle behaviour data, including Global Positioning System (GPS) positions.
+Geotab is deployed in over 130 countries, serves more than 80,000 customers, and collects over 4 billion data points each day.
+MapServer is the Geotab service that answers road-data queries for vehicle tracking and location analytics (such as the nearest road or the posted speed limit at a GPS point) and holds global road data in memory on every instance, which limits scalability and raises compute cost.
+The road data is split into map layers, and MapServer searches the road index of each layer that covers the query point.
+Before this project, that index was a QuadTree~\cite{finkel1974quadtrees} built once per layer.
+The QuadTree splits each cell into four equal-area quadrants and places a road in every leaf that its bounding rectangle overlaps, so a long road such as a highway can appear in many leaves, and each query must remove duplicate results.
+Many requests are for map matching, which MapServer already did with a hidden Markov model (HMM) map matcher~\cite{newson2009hmm} and the Viterbi algorithm~\cite{viterbi1967}; the matcher queries the road index at every GPS point of every trip.
+Each index search uses central processing unit (CPU) time, so the index's work adds directly to MapServer's compute cost.
+This report covers two internship projects; the first replaced the QuadTree with an R-tree~\cite{guttman1984rtrees} packed by the Sort-Tile-Recursive (STR) method~\cite{leutenegger1997str}.
+% TODO: Introduce the second project (data sharding), which addresses the proposal's distributed-sharding objective, once its content is available.
+
+We designed the shared index interface, measured the QuadTree baseline, and implemented the R-tree.
+We also modified the existing Locust load tests to replay trips deterministically, built the index-level replay and comparison scripts, and ran all benchmarks, load tests, and correctness checks.
+% TODO: Add our role in the sharding project.
+
 \chapter{Research Goals and Outcomes}
 \label{ch:goals}
+
+\section{Geospatial Indexing Improvements}
+\label{sec:rtree-goals}
+
+A map layer holds a set of roads $F = \{f_1, \dots, f_n\}$.
+Each road $f_i$ is a polyline with geometry $g_i$ and a minimum bounding rectangle (MBR) $b_i$, the smallest axis-aligned rectangle that contains it.
+A query $q$ is an axis-aligned rectangle $E_q$ around a GPS point; the production point-to-road search uses a 20~m radius.
+The exact range query returns every road whose geometry intersects the rectangle:
+\begin{equation}
+  R(q) = \{\, f_i \in F : g_i \cap E_q \neq \emptyset \,\}.
+  \label{eq:range-query}
+\end{equation}
+An index must return exactly $R(q)$, each road once.
+Let $T(q)$ be the number of geometry tests it runs to do so.
+Over a workload $Q$, we measure the duplication factor and the over-fetch:
+\begin{equation}
+  D = \frac{\sum_{\ell} |\ell|}{n},
+  \qquad
+  O = \frac{\sum_{q \in Q} T(q)}{\sum_{q \in Q} |R(q)|},
+  \label{eq:metrics}
+\end{equation}
+where $|\ell|$ is the number of road entries in leaf $\ell$.
+$D$ is the number of leaves that hold the average road and $O$ the number of geometry tests per distinct road returned; an ideal index has $D = O = 1$.
+We also measure the wall-clock time of each index search and of each index build.
+
+The project asked three research questions (RQs).
+\begin{enumerate}[label=\textbf{RQ\arabic*.}, ref=RQ\arabic*]
+  \item \label{rq:latency} On production road layers and queries, does an STR-packed R-tree cut index work and latency compared with the QuadTree?
+  \item \label{rq:capacity} How does node capacity trade query time against over-fetch and build time?
+  \item \label{rq:scaling} How does a MapServer instance with the R-tree scale under concurrent load, compared with the QuadTree?
+\end{enumerate}
+The success criteria are a duplication factor of 1.0, index latency equal to or better than the QuadTree's, and no correctness regression on the same input.
+We also aimed for about 30\% lower compute cost in combination with data sharding (\autoref{sec:sharding-goals}).
+The R-tree met all three criteria, and its CPU cut under load exceeded the 30\% target without sharding, although in CPU rather than cost (\autoref{ch:results}).
+
+The quad tree of Finkel and Bentley splits space recursively into four quadrants~\cite{finkel1974quadtrees}.
+Guttman's R-tree is a balanced tree in which each node stores the MBRs of its children and each object sits in exactly one leaf~\cite{guttman1984rtrees}.
+For static data, STR bulk loading packs full nodes from sorted vertical slices~\cite{leutenegger1997str}.
+
+We chose STR because it is a simple, fast packing method with good general-purpose query speed~\cite{leutenegger1997str}.
+The first goal was to test whether an R-tree could replace the QuadTree at all, and we expected most of the gain to come from the R-tree itself rather than from the packing method.
+We therefore did not use Overlap Minimizing Top-down (OMT) loading, which reduces the overlap between nodes at the cost of extra complexity~\cite{lee2003omt}; build time was not the bottleneck either.
+We wrote the R-tree ourselves rather than use the STR R-tree in the .NET library NetTopologySuite~\cite{nts}, to avoid adding a dependency to MapServer.
+
+\section{Sharding Maps and Servers}
+\label{sec:sharding-goals}
+
+% TODO: Add the sharding project's problem definition, goals and success criteria, and related work once its content is available.
 
 \chapter{Methodologies}
 \label{ch:methodologies}
 
+\section{Implementing an STR-Packed R-tree}
+\label{sec:rtree-method}
+
+\subsection{Index Design}
+\label{sec:str-design}
+
+We placed the road index behind a shared query interface, and MapServer chooses the index type when it loads a map, so the R-tree replaces the QuadTree without changes to the calling code.
+The R-tree is static and bulk-loaded with STR packing~\cite{leutenegger1997str}.
+For a level with $n$ entries and node capacity $M$, it makes $P = \lceil n/M \rceil$ nodes in $S = \lceil \sqrt{P}\,\rceil$ vertical slices, a roughly square grid of tiles.
+We sort the entries by the x-centre of their MBR and cut them into slices of $S \cdot M$ entries, then sort each slice by y-centre and cut it into nodes of up to $M$ entries.
+Each node's MBR is the union of its entries' MBRs, and the steps repeat on the new nodes until one root remains.
+A query descends from the root, skips every node whose MBR misses the query rectangle, and runs an exact geometry test on each road in the leaves it reaches, with no duplicate removal.
+The default node capacity is 4.
+The build skips roads with a not-a-number (NaN) bound, because a NaN would spread through the MBR unions and hide whole subtrees.
+MapServer builds the R-tree for each road layer at startup and rebuilds it in full on any change to the layer's roads.
+The QuadTree baseline kept its production settings for road layers: a maximum depth of 8 and at most 10 roads per leaf.
+
+\subsection{Workloads}
+\label{sec:workloads}
+
+We used two workloads drawn from production data.
+The first replays recorded production trips through the Locust load generator in a deterministic mode.
+Each load-generator process has its own seeded random stream and a fixed request quota, and a hash of each stream confirms that two runs sent the same requests.
+The number of users changes only the load intensity, so the index is the only variable between runs.
+The second is a fixed sample of 99,999 GPS points from one month (June 2026) of production GPS logs, drawn from six regional logs by volume-weighted stratified sampling with a fixed seed.
+
+\subsection{Experiment Design}
+\label{sec:experiments}
+
+We added per-layer counters to both indexes for $T$, $|R|$, $D$, and search and build time.
+MapServer normally profiles 1 query in 1,000; during each measurement window, we profiled every query.
+
+For the index-level runs, we replayed the GPS sample one request at a time on one dedicated test server, through a test mode that returns the raw index result.
+Each configuration ran in its own back-to-back window of about 3.5 hours: the QuadTree, and the R-tree with node capacities 4, 8, 12, 16, and 20.
+For the load tests, we ran the replay against one MapServer instance on a Google Cloud N1 machine with 32 virtual CPUs (vCPUs) and 208~GB of memory (n1-highmem-32), once with each index, using node capacity 4 for the R-tree.
+We also ran a QuadTree-only baseline of 100,000 requests from 80 users on the same machine, from which we report the QuadTree's duplication factor.
+After a 5-minute warm-up, the test ran 80, 160, 240, 320, and 400 concurrent users for 15 minutes each, with 80\% map-matching traffic.
+
+\subsection{Correctness Validation}
+\label{sec:correctness-method}
+
+We checked correctness at four levels.
+First, a script compared the raw index responses for the whole GPS sample at each capacity, ignoring the order of roads within a response.
+Second, the team's existing map-matching regression suite compared the road matched to each GPS point under each index, on 186 trips (156,227 GPS points) drawn from exception events that customers reported to support.
+Third, on a read-only mirror of one customer database, we reprocessed a posted-speeding rule from 1 September to 4 October 2026.
+A reprocess re-runs the rule over past GPS data and creates a speeding event wherever a vehicle exceeded the posted limit.
+We swapped only the index build on one host, keeping the same map data and the speed-limit overrides that customers set on individual roads, and compared the events by event ID, and by device and overlapping time.
+Fourth, unit tests check that the R-tree agrees with a brute-force scan and, on polygon and rectangle data, with the QuadTree, and that each road, including a long highway, sits in exactly one leaf.
+
+\section{Sharding Maps with S2 and Routing Requests}
+\label{sec:sharding-method}
+
+% TODO: Add the sharding project's methods once its content is available, and define and cite S2 at first use.
+
 \chapter{Results and Discussions}
 \label{ch:results}
 
+\section{R-tree Versus QuadTree}
+\label{sec:rtree-results}
+
+To answer \ref{rq:scaling}, we ran the load test in \autoref{sec:experiments} with each index (\autoref{fig:load-test}).
+
+\begin{figure}[!htb]
+  \centering
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=3 by 1, horizontal sep=1.45cm},
+      width=0.345\textwidth,
+      height=0.29\textwidth,
+      xlabel={Concurrent users},
+      xtick={80,160,240,320,400},
+      xticklabel style={font=\scriptsize},
+      yticklabel style={font=\scriptsize},
+      label style={font=\footnotesize},
+      title style={font=\footnotesize},
+      grid=major,
+      grid style={gray!25},
+    ]
+      \nextgroupplot[title={(a) Throughput}, ylabel={Requests per second}, ymin=0, ymax=440,
+        legend to name=loadlegend, legend columns=2, legend style={font=\footnotesize, draw=none, /tikz/every even column/.append style={column sep=0.4cm}}]
+        \addplot[thick, red!70!black, mark=square*] coordinates {(80,80.5) (160,160.6) (240,240.1) (320,215.8) (400,221.0)};
+        \addlegendentry{QuadTree}
+        \addplot[thick, blue!70!black, mark=*] coordinates {(80,80.0) (160,160.0) (240,240.0) (320,321.9) (400,400.5)};
+        \addlegendentry{R-tree}
+      \nextgroupplot[title={(b) 99th-percentile response time}, ylabel={Milliseconds (log scale)}, ymode=log, ymin=100, ymax=40000]
+        \addplot[thick, red!70!black, mark=square*] coordinates {(80,720) (160,870) (240,2100) (320,7900) (400,21000)};
+        \addplot[thick, blue!70!black, mark=*] coordinates {(80,250) (160,360) (240,400) (320,490) (400,500)};
+      \nextgroupplot[title={(c) Average CPU use}, ylabel={CPU (\%)}, ymin=0, ymax=100]
+        \addplot[thick, red!70!black, mark=square*] coordinates {(80,19.6) (160,42.7) (240,74.6) (320,85.0) (400,83.9)};
+        \addplot[thick, blue!70!black, mark=*] coordinates {(80,7.4) (160,15.1) (240,22.5) (320,28.3) (400,35.3)};
+    \end{groupplot}
+  \end{tikzpicture}
+
+  \vspace{0.5ex}
+  \pgfplotslegendfromname{loadlegend}
+  \caption{Load test of one MapServer instance on an n1-highmem-32 machine (32 vCPUs, 208~GB of memory), with the QuadTree and with the R-tree at node capacity 4.
+  Each step ran for 15 minutes after a 5-minute warm-up, and 80\% of requests were map matching.
+  (a)~Throughput: above 240 users the QuadTree levels off near 220 requests per second, while the R-tree's throughput keeps rising with the number of users.
+  (b)~99th-percentile response time, log scale.
+  (c)~Average CPU use of the instance.
+  Both indexes failed about 0.2\% of requests at every step.}
+  \label{fig:load-test}
+\end{figure}
+
+At 80--240 users, where both indexes served the same load, the R-tree used 62--70\% less CPU.
+Above 240 users, the QuadTree stalled at 216--221 requests per second while the R-tree kept up; at 400 users, the R-tree's average response time was 228~ms against the QuadTree's 1,726~ms, 7.6 times faster.
+Memory use showed no material change.
+In an August 2026 run of the index-level replay on an earlier build, the end-to-end response time was about 111--113~ms for every configuration, because request handling, serialization, and transport hide the sub-millisecond index work.
+The index gain therefore shows up as CPU headroom and capacity, not as faster single requests.
+
+To answer \ref{rq:latency} and \ref{rq:capacity}, we ran the index-level replay in \autoref{sec:experiments} (\autoref{tab:index-level}).
+
+\begin{table}[!htb]
+  \centering
+  \caption{Index-level results on 99,999 production GPS points, replayed one at a time on one test server, with each configuration run once.
+  Query time is wall-clock time per index search (one GPS point can search several layers), and the maximum is the single slowest search; build time is per layer index.
+  Over-fetch is geometry tests per distinct road returned \eqref{eq:metrics}.
+  Lower is better in every column.}
+  \label{tab:index-level}
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    Index (node capacity) & \multicolumn{2}{c}{Query time (ms)} & Mean build & Over-fetch \\
+    \cmidrule(lr){2-3}
+    & Mean & Max & time (ms) & (tests/road) \\
+    \midrule
+    QuadTree       & 0.3982 & 73 & 1,752.57 & 1,452.52 \\
+    R-tree (4)     & 0.0322 &  3 &   589.50 &     6.68 \\
+    R-tree (8)     & 0.0385 &  6 &   631.08 &    12.57 \\
+    R-tree (12)    & 0.0598 &  4 &   690.63 &    17.99 \\
+    R-tree (16)    & 0.0796 & 12 &   565.54 &    22.89 \\
+    R-tree (20)    & 0.0899 &  6 &   709.28 &    27.56 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+At capacity 4, the R-tree cut mean query time by 91.9\% and over-fetch by 99.5\%, and it beat the QuadTree on every measure at every capacity.
+The R-tree's duplication factor is 1.0 by construction; across 78 layers in the QuadTree-only baseline, the QuadTree's had a median of 1.13 and a maximum of 2.48, with 11 layers above 2.
+This answers \ref{rq:latency}.
+For \ref{rq:capacity}, mean query time and over-fetch both rise from capacity 4 to capacity 20, while build time varies little: a small node capacity suits short point-radius road queries, likely because smaller leaves have tighter MBRs and fewer roads to test, so we chose capacity 4 as the default.
+
+To check the no-regression criterion, we ran the checks in \autoref{sec:correctness-method} (\autoref{tab:correctness}); all unit tests pass.
+
+\begin{table}[!htb]
+  \centering
+  \caption{Correctness of the R-tree against the QuadTree, from raw index output to customer speeding events.
+  A difference is a unit for which the two indexes gave different output.}
+  \label{tab:correctness}
+  \small
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.2\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}rr>{\raggedright\arraybackslash}p{0.24\textwidth}@{}}
+    \toprule
+    Test & Unit compared & Count & Differences & Explanation \\
+    \midrule
+    Raw index output & Index response per GPS point, at each capacity & 99,999 & 0 & --- \\
+    Map matching & Road matched per GPS point & 156,227 & 29 (0.0186\%) & Exact ties in the Viterbi score, broken by candidate order \\
+    Customer mirror (one customer, one month) & Speeding event & 14,482 & 0 & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Each of the 29 differing map-matching points got a nearby road.
+Both indexes return the same candidate roads in a different order, and at an exact tie in path score the Viterbi decoder keeps the first one listed.
+The model prefers neither road at such a tie, so neither output is more correct, and the R-tree preserves results.
+
+In production, the release with the R-tree rolled out on 20 and 21 October 2026.
+Afterwards, CPU use per request fell by 29--58\% in every instance group, on both N2 and N4 machines.
+The same release also made the map matcher's turn penalty unconditional; it lowers the likelihood of moves between roads that do not fit the road network's connections and travel directions.
+We credit the drop to the R-tree: the controlled load tests (\autoref{fig:load-test}) showed an even larger CPU cut, so a drop of this size was expected.
+Because the production autoscaler scales on CPU use alone, the number of North American instances on weekday daytimes fell from about 10--13 to about 5--8.
+In Google Cloud billing, we found compute cost about \$16,000 lower from 21 October to 3 November 2026 than in the two weeks before the rollout.
+With the lower load, the team later cut the minimum number of North American instances during the nightly release window from 8 to 5, estimated to save a further \$630--820 per month.
+
+\section{Sharding Maps and Servers}
+\label{sec:sharding-results}
+
+% TODO: Add the sharding project's results and discussion once its content is available.
+
 \chapter{Conclusions and Future Research Plans}
 \label{ch:conclusions}
+
+Within the workloads and machines tested, an STR-packed R-tree can replace the QuadTree road index of a production map-matching service, with far less work and equivalent results.
+It did far less work per query at every node capacity, with capacity 4 best (\ref{rq:latency}, \ref{rq:capacity}); under load it used 62--70\% less CPU and served 400 requests per second where the QuadTree stalled near 220 (\ref{rq:scaling}).
+Its output differed only at exact Viterbi ties, and one month of one customer's speeding events did not change, which meets the no-regression criterion.
+The take-home point is that a simple bulk-loaded R-tree with small nodes removes almost all of the QuadTree's wasted geometry tests on short point-radius road queries.
+Others who serve such queries over road networks can reuse this design and the same layered validation, from raw index output to end-user events.
+The results have limits: each index-level configuration ran once, the load tests used one instance with a fixed traffic mix, and the event check covered one customer and one rule.
+The R-tree now runs in production in all regions (\autoref{sec:rtree-results}); no further work is planned for it, and we expect no publications, patents, or other intellectual property from it.
+% TODO: Add the conclusions for the sharding project once its content is available.
 
 \bibliographystyle{plain}
 \bibliography{references}
