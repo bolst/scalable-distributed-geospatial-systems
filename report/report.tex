@@ -76,11 +76,16 @@
 \maketitle
 
 \begin{abstract}
-% TODO: Add the shared opening on geospatial data management at Geotab and the sharding project's problem, method, and results once its content is available.
-Geotab's MapServer service matches Global Positioning System (GPS) points from connected vehicles to roads, using a spatial index to find the roads near each point.
-The existing QuadTree index can store the same road in many cells, so queries repeat work, which costs extra compute and slows each query.
+Geotab's MapServer service matches Global Positioning System (GPS) points from connected vehicles to roads.
+Every MapServer instance holds the whole world's road map in memory and searches a spatial index for the roads near each point.
+This report covers two projects that cut the compute this costs.
+First, the existing QuadTree index can store the same road in many cells, so queries repeat work, which costs extra compute and slows each query.
 An R-tree stores each road once, so we replaced the QuadTree with an R-tree and compared the two on production data.
 The R-tree cut index search time by 92\% and central processing unit (CPU) use under load by 62--70\%, with no correctness regression, and now runs in production.
+Second, we designed a way to shard the map, so that each server holds only one region.
+We used Google's S2 library to divide the world into cells, and chose the cell resolution and grouping so that each shard fits a fixed memory bound.
+We designed and implemented a router that sends each request to the shard that holds its region.
+From load tests, we estimate that the sharded map can run on a fleet of smaller machines, each of which starts in about half the time of today's.
 \end{abstract}
 
 \chapter*{Acknowledgements}
@@ -97,17 +102,22 @@ Geotab Inc.\ is a global telematics company of about 2,000 people, based in Oakv
 Its devices collect location, engine, and vehicle behaviour data, including Global Positioning System (GPS) positions.
 Geotab is deployed in over 130 countries, serves more than 80,000 customers, and collects over 4 billion data points each day.
 MapServer is the Geotab service that answers road-data queries for vehicle tracking and location analytics (such as the nearest road or the posted speed limit at a GPS point) and holds global road data in memory on every instance, which limits scalability and raises compute cost.
+This report covers two projects that cut MapServer's compute cost: the first replaced its road index, and the second designed a way to shard its map across servers.
+
 The road data is split into map layers, and MapServer searches the road index of each layer that covers the query point.
 Before this project, that index was a QuadTree~\cite{finkel1974quadtrees} built once per layer.
 The QuadTree splits each cell into four equal-area quadrants and places a road in every leaf that its bounding rectangle overlaps, so a long road such as a highway can appear in many leaves, and each query must remove duplicate results.
-Many requests are for map matching, which MapServer already did with a hidden Markov model (HMM) map matcher~\cite{newson2009hmm} and the Viterbi algorithm~\cite{viterbi1967}; the matcher queries the road index at every GPS point of every trip.
+Many requests are for map matching, which MapServer does via a hidden Markov model (HMM) map matcher~\cite{newson2009hmm} and the Viterbi algorithm~\cite{viterbi1967}; the matcher queries the road index at every GPS point of every trip.
 Each index search uses central processing unit (CPU) time, so the index's work adds directly to MapServer's compute cost.
-This report covers two internship projects; the first replaced the QuadTree with an R-tree~\cite{guttman1984rtrees} packed by the Sort-Tile-Recursive (STR) method~\cite{leutenegger1997str}.
-% TODO: Introduce the second project (data sharding), which addresses the proposal's distributed-sharding objective, once its content is available.
-
+The first project replaced the QuadTree with an R-tree~\cite{guttman1984rtrees} packed by the Sort-Tile-Recursive (STR) method~\cite{leutenegger1997str}.
 We designed the shared index interface, measured the QuadTree baseline, and implemented the R-tree.
 We also modified the existing Locust load tests to replay trips deterministically, built the index-level replay and comparison scripts, and ran all benchmarks, load tests, and correctness checks.
-% TODO: Add our role in the sharding project.
+
+The second project addressed the proposal's objective of sharding data across servers.
+Every instance loads the whole map: 451.8 million road features from two map providers, which take about 146~GB of memory after loading.
+Sharding splits the map into regions so that each server holds only one, and routes each request to a server that holds its region.
+We measured MapServer's memory use, traffic, and fleet size, designed the partition and the request routing, compared two grids for the partition, benchmarked the router, ran the load tests, and estimated the compute that a sharded fleet needs.
+We have also done a proof-of-concept implementation, but at the time of writing the system has not been deployed into production.
 
 \chapter{Research Goals and Outcomes}
 \label{ch:goals}
@@ -159,7 +169,34 @@ We wrote the R-tree ourselves rather than use the STR R-tree in the .NET library
 \section{Sharding Maps and Servers}
 \label{sec:sharding-goals}
 
-% TODO: Add the sharding project's problem definition, goals and success criteria, and related work once its content is available.
+The map is a set of road features $F$, and each feature $f$ has a stored size $s(f)$ in bytes.
+A partition divides the Earth's surface into regions $P_1, \dots, P_k$, such that each feature belongs to the region that holds the centre of its MBR.
+Region $P_j$ owns the features $O_j$, and its shard must fit a fixed memory bound $M$:
+\begin{equation}
+  \sum_{f \in O_j} s(f) \le M.
+  \label{eq:shard}
+\end{equation}
+A request is a time-ordered sequence of GPS points $q = (p_1, \dots, p_m)$ from one vehicle, and a router maps each point to its region.
+
+We imposed three constraints on the design.
+First, no region may own more than $M$ bytes, although road density varies widely, so regions vary in size.
+Second, the router must find a point's region in constant time.
+Third, each shard must scale by adding identical servers, without changing the partition or the routing table.
+
+The project asked two further research questions.
+\begin{enumerate}[label=\textbf{RQ\arabic*.}, ref=RQ\arabic*, start=4]
+  \item \label{rq:partition} How can we partition the map such that every shard fits within $M$, coordinates can be mapped to shards in $O(1)$ time, and shards return results identical to today's full-map servers?
+  \item \label{rq:compute} How many servers, CPUs, and how much memory would a sharded fleet need, compared with today's fleet?
+\end{enumerate}
+The success criterion is a design for \ref{rq:partition} that needs fewer compute resources than today's fleet.
+To meet these goals, we partitioned the map on S2, which projects the six faces of a cube onto the sphere, splits each cell into four children, and orders the cells along a Hilbert space-filling curve~\cite{s2geometry, veach2017s2}.
+S2 is the geometry library under Google's global geographic database, and its cells make it easy to build large distributed spatial indexes~\cite{veach2017s2}.
+We chose S2 over H3, Uber's grid of hexagons, which Uber built because all six neighbours of a hexagon lie at the same distance from its centre~\cite{h3, brodsky2018h3}.
+S2 suits a memory bound better: at every level, a cell's four children cover it exactly, so splitting a cell that owns too much divides its roads among the children with nothing left over.
+Hexagons do not cleanly subdivide into seven smaller hexagons, so an H3 cell's children only approximately cover it~\cite{h3indexing}, and a region built from fine cells does not match the coarse cell above it.
+We split S2 cells until each owns at most $M$ bytes, and implemented a router that maps a point to its shard in $O(1)$ time.
+
+To estimate the compute for \ref{rq:compute}, we load-tested MapServer instances holding parts of the map of different sizes on several machine types, and used the measured throughput and memory to size a sharded fleet for a week of production traffic.
 
 \chapter{Methodologies}
 \label{ch:methodologies}
@@ -202,7 +239,14 @@ We swapped only the index build on one host, keeping the same map data and the s
 \section{Sharding Maps with S2 and Routing Requests}
 \label{sec:sharding-method}
 
-% TODO: Add the sharding project's methods once its content is available, and define and cite S2 at first use.
+% TODO: Add the sharding project's methods once its content is available.
+% TODO: Draft content moved from Section 2.2; rework into this section.
+% Each shard holds its owned features plus a halo, the features within distance H of its region: S_j = O_j \cup \{ f \in F : d(f, P_j) \le H \}.
+% The router sends q to shard j when every point lies in P_j, and to a pool of full-map servers otherwise.
+% The map matcher picks the best path over the whole sequence of points, so a request cannot be split at a border without changing its answer.
+% We chose a partition on S2 cells with M = 64 GB and a 10 km halo, which gives six shards whose largest holds 61.21 GB with its halo, and in which 0.03--0.07% of requests cross a border.
+% The halo covers every road that a request inside one shard can reach, which we argue from how the matcher searches; measuring that the results match is future work.
+% A rough estimate with shards on servers with 16 virtual CPUs (vCPUs) and 128 GiB of memory gives 25--68 servers between the quietest and busiest hours, against 32--69 servers with 32 vCPUs and up to 256 GiB today, so the sharded fleet needs about half of today's peak CPU and memory.
 
 \chapter{Results and Discussions}
 \label{ch:results}
