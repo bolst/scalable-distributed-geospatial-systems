@@ -52,7 +52,8 @@
 		A report submitted in conformity with the requirements\\
 		for the degree of {\@degree}\\[1ex]
 		{\@deptpre} {\@deptname}\\
-		University of Toronto\\
+		University of Toronto\\[1ex]
+		December 2026\\
 		\vfill
 		{\@copyrighttext}
 		\end{center}
@@ -77,20 +78,20 @@
 
 \begin{abstract}
 Geotab's MapServer service matches Global Positioning System (GPS) points from connected vehicles to roads.
-Every MapServer instance holds the whole world's road map in memory and searches a spatial index for the roads near each point.
+Every MapServer server holds the whole world's road map in memory and searches a spatial index for the roads near each point.
 This report covers two projects that cut the compute this costs.
-First, the existing QuadTree index can store the same road in many cells, so queries repeat work, which costs extra compute and slows each query.
-An R-tree stores each road once, so we replaced the QuadTree with an R-tree and compared the two on production data.
+First, the existing QuadTree index can store the same road in many cells and tests many roads that a query does not return, which costs extra compute and slows each query.
+An R-tree, a balanced tree of nested bounding rectangles, stores each road once, so we replaced the QuadTree with an R-tree and compared the two on production data.
 The R-tree cut index search time by 92\% and central processing unit (CPU) use under load by 62--70\%, with no correctness regression, and now runs in production.
 Second, we designed a way to shard the map, so that each server holds only one region.
-We used Google's S2 library to divide the world into cells, and chose the cell resolution and grouping so that each shard fits a fixed memory bound.
+We used Google's S2 library to divide the world into cells, and chose the cell resolution and grouping so that each shard fits a fixed bound on its map-file size.
 We built an initial version of the sharded system, with a router that sends each request to the shard that holds its region.
-From load tests, we estimate that the sharded map can run on a fleet of smaller machines, each of which starts in about half the time of today's.
+From load tests, we estimate that the sharded map can run on smaller machines that each serve more requests per vCPU and start in about half the time of today's.
 \end{abstract}
 
 \chapter*{Acknowledgements}
-% TODO: Write the acknowledgements, or remove this chapter.
-% TODO: Check whether a funder, such as Mitacs, requires a formal acknowledgement.
+We thank the members of the Geospatial Platform team at Geotab for their support throughout this project.
+This project received external support from Mitacs.
 
 \tableofcontents
 \clearpage
@@ -100,24 +101,25 @@ From load tests, we estimate that the sharded map can run on a fleet of smaller 
 
 Geotab Inc.\ is a global telematics company of about 2,000 people, based in Oakville, Ontario.
 Its devices collect location, engine, and vehicle behaviour data, including Global Positioning System (GPS) positions.
-Geotab is deployed in over 130 countries, serves more than 80,000 customers, and collects over 4 billion data points each day.
-MapServer is the Geotab service that answers road-data queries for vehicle tracking and location analytics (such as the nearest road or the posted speed limit at a GPS point) and holds global road data in memory on every instance, which limits scalability and raises compute cost.
+Geotab operates in over 130 countries, serves more than 80,000 customers, and collects over 4 billion data points each day.
+MapServer is the Geotab service that answers road-data queries for vehicle tracking and location analytics (such as the nearest road or the posted speed limit at a GPS point) and holds global road data in memory on every server, which limits scalability and raises compute cost.
 This report covers two projects that cut MapServer's compute cost: the first replaced its road index, and the second designed a way to shard its map across servers.
 
 The road data is split into map layers, and MapServer searches the road index of each layer that covers the query point.
-Before this project, that index was a QuadTree~\cite{finkel1974quadtrees} built once per layer.
+Before this project, that index was a QuadTree~\cite{finkel1974quadtrees} built once per layer, with a maximum depth of 8 and at most 10 roads per leaf.
 The QuadTree splits each cell into four equal-area quadrants and places a road in every leaf that its bounding rectangle overlaps, so a long road such as a highway can appear in many leaves, and each query must remove duplicate results.
-Many requests are for map matching, which MapServer does via a hidden Markov model (HMM) map matcher~\cite{newson2009hmm} and the Viterbi algorithm~\cite{viterbi1967}; the matcher queries the road index at every GPS point of every trip.
+Many requests are for map matching, which finds the sequence of roads a vehicle drove from its GPS points.
+MapServer does this with a hidden Markov model (HMM) map matcher~\cite{newson2009hmm} and the Viterbi algorithm~\cite{viterbi1967}, which finds the most likely sequence of roads; the matcher queries the road index at every GPS point of every trip.
 Each index search uses central processing unit (CPU) time, so the index's work adds directly to MapServer's compute cost.
-The first project replaced the QuadTree with an R-tree~\cite{guttman1984rtrees} packed by the Sort-Tile-Recursive (STR) method~\cite{leutenegger1997str}.
+The first project replaced the QuadTree with an R-tree~\cite{guttman1984rtrees}, a balanced tree of nested bounding rectangles that stores each road once, packed by the Sort-Tile-Recursive (STR) method~\cite{leutenegger1997str}.
 We designed the shared index interface, measured the QuadTree baseline, and implemented the R-tree.
-We also modified the existing Locust load tests to replay trips deterministically, built the index-level replay and comparison scripts, and ran all benchmarks, load tests, and correctness checks.
+We also modified the existing load tests, which use the open-source load-testing tool Locust~\cite{locust}, to replay trips deterministically, built the index-level replay and comparison scripts, and ran all benchmarks, load tests, and correctness checks.
 
-The second project addressed the proposal's objective of sharding data across servers.
-Every instance loads the whole map: 451.8 million road features from two map providers, which take about 146~GB of memory after loading.
+The second project addressed our internship proposal's objective of sharding data across servers.
+Every server loads the whole map: 451.8 million road features from two map providers, in about 158~GB of map files.
 Sharding splits the map into regions so that each server holds only one, and routes each request to a server that holds its region.
-We measured MapServer's memory use, traffic, and fleet size, designed the partition and the request routing, compared two grids for the partition, benchmarked the router, ran the load tests, and estimated the compute that a sharded fleet needs.
-We also built an initial version of the system and tested its answers and capacity in a test environment, but at the time of writing it has not been deployed into production.
+We measured MapServer's memory use, traffic, and the size of its server fleet, designed the partition and the request routing, chose between two grids for the partition, benchmarked the router, ran the load tests, and estimated the compute that a sharded fleet needs.
+We also built an initial version of the system and tested its answers and capacity in a test environment, but at the time of writing we have not deployed it into production.
 
 \chapter{Research Goals and Outcomes}
 \label{ch:goals}
@@ -127,7 +129,7 @@ We also built an initial version of the system and tested its answers and capaci
 
 A map layer holds a set of roads $F = \{f_1, \dots, f_n\}$.
 Each road $f_i$ is a polyline with geometry $g_i$ and a minimum bounding rectangle (MBR) $b_i$, the smallest axis-aligned rectangle that contains it.
-A query $q$ is an axis-aligned rectangle $E_q$ around a GPS point; the production point-to-road search uses a 20~m radius.
+A query $q$ is an axis-aligned rectangle $E_q$ around a GPS point; in production, the point-to-road search uses a rectangle that extends 20~m from the point.
 The exact range query returns every road whose geometry intersects the rectangle:
 \begin{equation}
   R(q) = \{\, f_i \in F : g_i \cap E_q \neq \emptyset \,\}.
@@ -150,20 +152,20 @@ The project asked three research questions (RQs).
 \begin{enumerate}[label=\textbf{RQ\arabic*.}, ref=RQ\arabic*]
   \item \label{rq:latency} On production road layers and queries, does an STR-packed R-tree cut index work and latency compared with the QuadTree?
   \item \label{rq:capacity} How does node capacity trade query time against over-fetch and build time?
-  \item \label{rq:scaling} How does a MapServer instance with the R-tree scale under concurrent load, compared with the QuadTree?
+  \item \label{rq:scaling} How does a MapServer server with the R-tree scale under concurrent load, compared with the QuadTree?
 \end{enumerate}
 The success criteria are a duplication factor of 1.0, index latency equal to or better than the QuadTree's, and no correctness regression on the same input.
 We also aimed for about 30\% lower compute cost in combination with data sharding (\autoref{sec:sharding-goals}).
 The R-tree met all three criteria, and its CPU cut under load exceeded the 30\% target without sharding, although in CPU rather than cost (\autoref{ch:results}).
 
-The quad tree of Finkel and Bentley splits space recursively into four quadrants~\cite{finkel1974quadtrees}.
+The QuadTree of Finkel and Bentley splits space recursively into four quadrants~\cite{finkel1974quadtrees}.
 Guttman's R-tree is a balanced tree in which each node stores the MBRs of its children and each object sits in exactly one leaf~\cite{guttman1984rtrees}.
 For static data, STR bulk loading packs full nodes from sorted vertical slices~\cite{leutenegger1997str}.
 
 We chose STR because it is a simple, fast packing method with good general-purpose query speed~\cite{leutenegger1997str}.
 The first goal was to test whether an R-tree could replace the QuadTree at all, and we expected most of the gain to come from the R-tree itself rather than from the packing method.
 We therefore did not use Overlap Minimizing Top-down (OMT) loading, which builds the tree from the root down to reduce the overlap between upper-level nodes~\cite{lee2003omt}.
-Its authors estimate, by analysis rather than experiment, that it costs about twice as much as STR to build~\cite{lee2003omt}; build time was not the bottleneck either.
+Its authors estimate, by analysis rather than experiment, that it costs about twice as much as STR to build~\cite{lee2003omt}.
 We wrote the R-tree ourselves rather than use the STR R-tree in the .NET library NetTopologySuite~\cite{nts}, to avoid adding a dependency to MapServer.
 
 \section{Sharding Maps and Servers}
@@ -171,7 +173,7 @@ We wrote the R-tree ourselves rather than use the STR R-tree in the .NET library
 
 The map is a set of road features $F$, and each feature $f$ has a stored size $s(f)$ in bytes.
 A partition divides the Earth's surface into regions $P_1, \dots, P_k$, such that each feature belongs to the region that holds the centre of its MBR.
-Region $P_j$ owns the features $O_j$, and its shard must fit a fixed memory bound $M$:
+Region $P_j$ owns the features $O_j$, whose map files must fit a fixed size bound $M$:
 \begin{equation}
   \sum_{f \in O_j} s(f) \le M.
   \label{eq:shard}
@@ -181,23 +183,24 @@ A request is a time-ordered sequence of GPS points $q = (p_1, \dots, p_m)$ from 
 We imposed three constraints on the design.
 First, no region may own more than $M$ bytes, although road density varies widely, so regions vary in size.
 Second, the router must find a point's region in constant time.
-Third, each shard must scale by adding identical servers, without changing the partition or the routing table.
+Third, each shard must scale by adding identical servers, without changing the partition or the shard table.
 
 The project asked two further research questions.
 \begin{enumerate}[label=\textbf{RQ\arabic*.}, ref=RQ\arabic*, start=4]
   \item \label{rq:partition} How can we partition the map such that every shard fits within $M$, coordinates can be mapped to shards in $O(1)$ time, and shards return results identical to today's full-map servers?
-  \item \label{rq:compute} How many servers, CPUs, and how much memory would a sharded fleet need, compared with today's fleet?
+  \item \label{rq:compute} How many servers and CPUs, and how much memory, would a sharded fleet need, compared with today's fleet?
 \end{enumerate}
 The success criterion is a design for \ref{rq:partition} that needs fewer compute resources than today's fleet.
 To meet these goals, we partitioned the map on S2, which projects the six faces of a cube onto the sphere, splits each cell into four children, and orders the cells along a Hilbert space-filling curve~\cite{s2geometry, veach2017s2}.
-S2 is the geometry library under Google's global geographic database, and its cells make it easy to build large distributed spatial indexes~\cite{veach2017s2}.
+S2 is the geometry library under Google's global geographic database, and its cells serve as keys for large distributed spatial indexes~\cite{veach2017s2}.
 We chose S2 over H3, Uber's grid of hexagons, which Uber built because all six neighbours of a hexagon lie at the same distance from its centre~\cite{h3, brodsky2018h3}.
-S2 suits a memory bound better: at every level, a cell's four children cover it exactly, so splitting a cell that owns too much divides its roads among the children with nothing left over.
+S2 suits a size bound better: at every level, a cell's four children cover it exactly, so splitting a cell that owns too much divides its roads among the children with nothing left over.
 Hexagons do not cleanly subdivide into seven smaller hexagons, so an H3 cell's children only approximately cover it~\cite{h3indexing}, and a region built from fine cells does not match the coarse cell above it.
 We split S2 cells until each owns at most $M$ bytes, and implemented a router that maps a point to its shard in $O(1)$ time.
 We then built an initial version of the whole system and ran it in a test environment, to check its accuracy and performance against today's system.
+Within the internship, the project therefore ended with a tested initial version rather than a production deployment.
 
-To estimate the compute for \ref{rq:compute}, we load-tested MapServer instances holding parts of the map of different sizes on several machine types, and used the measured throughput and memory to size a sharded fleet for a week of production traffic.
+To estimate the compute for \ref{rq:compute}, we load-tested MapServer servers holding parts of the map of different sizes on several machine types, and used the measured throughput and memory to size a sharded fleet for a week of production traffic.
 
 \chapter{Methodologies}
 \label{ch:methodologies}
@@ -210,8 +213,8 @@ To estimate the compute for \ref{rq:compute}, we load-tested MapServer instances
 
 We placed the road index behind a shared query interface, and MapServer chooses the index type when it loads a map, so the R-tree replaces the QuadTree without changes to the calling code.
 The R-tree is static and bulk-loaded with STR packing~\cite{leutenegger1997str}.
-For a level with $n$ entries and node capacity $M$, it makes $P = \lceil n/M \rceil$ nodes in $S = \lceil \sqrt{P}\,\rceil$ vertical slices, a roughly square grid of tiles.
-We sort the entries by the x-centre of their MBR and cut them into slices of $S \cdot M$ entries, then sort each slice by y-centre and cut it into nodes of up to $M$ entries.
+For a level with $n$ entries and node capacity $C$, it makes $P = \lceil n/C \rceil$ nodes in $S = \lceil \sqrt{P}\,\rceil$ vertical slices, a roughly square grid of tiles.
+We sort the entries by the x-centre of their MBR and cut them into slices of $S \cdot C$ entries, then sort each slice by y-centre and cut it into nodes of up to $C$ entries.
 Each node's MBR is the union of its entries' MBRs, and the steps repeat on the new nodes until one root remains.
 A query descends from the root, skips every node whose MBR misses the query rectangle, and runs an exact geometry test on each road in the leaves it reaches, with no duplicate removal.
 
@@ -223,8 +226,9 @@ For the index-level runs, we sampled 100,000 GPS points from June 2026 productio
 Each configuration ran in its own back-to-back window: the QuadTree, and the R-tree with node capacities 4, 8, 12, 16, and 20.
 For the load tests, an existing Locust tool already replayed recorded production trips, but it sent requests in a random order, which made runs hard to reproduce.
 We extended the tool to replay deterministically, so every run sends the same requests in the same order.
-We ran the replay against one MapServer instance on a Google Cloud N1 machine with 32 virtual CPUs (vCPUs) and 208~GB of memory (n1-highmem-32), once with each index, using node capacity 4 for the R-tree.
-After a 5-minute warm-up, the test ran 80, 160, 240, 320, and 400 concurrent users for 15 minutes each, with 80\% map-matching traffic.
+We ran the replay against one MapServer server on a Google Cloud N1 machine with 32 virtual CPUs (vCPUs) and 208~GB of memory (n1-highmem-32), once with each index, using node capacity 4 for the R-tree.
+Each simulated user sends about one request per second.
+After a 5-minute warm-up, the test ran 80, 160, 240, 320, and 400 concurrent users for 15 minutes each; 80\% of requests were map matching, and the rest were other road queries.
 We also ran a QuadTree-only baseline of 100,000 requests from 80 users on the same machine, from which we report the QuadTree's duplication factor.
 
 \subsection{Correctness Validation}
@@ -232,9 +236,9 @@ We also ran a QuadTree-only baseline of 100,000 requests from 80 users on the sa
 
 We checked correctness at three levels.
 First, a script compared the raw index responses for all 100,000 sampled points at each capacity, ignoring the order of roads within a response.
-Second, the team's existing map-matching regression suite compared the road matched to each GPS point under each index, on 186 trips (156,227 GPS points) drawn from exception events that customers reported to support.
-Third, on a read-only mirror of one customer database, we reprocessed a posted-speeding rule over September 2026.
-A reprocess re-runs the rule over past GPS data and creates a speeding event wherever a vehicle exceeded the posted limit.
+Second, the team's existing map-matching regression suite compared the road matched to each GPS point under each index, on 186 trips (156,227 GPS points) drawn from exceptions, events that flag a rule violation such as speeding, that customers reported to support.
+Third, we reprocessed a posted-speeding rule over September 2026 on a read-only copy of one customer database.
+The rule flags driving above the posted speed limit, and a reprocess re-runs it over past GPS data, creating a speeding event wherever a vehicle exceeded the limit.
 We swapped only the index build on one host, keeping the same map data and the speed-limit overrides that customers set on individual roads, and compared the events by event ID, and by device and overlapping time.
 
 \section{Sharding Maps with S2 and Routing Requests}
@@ -259,26 +263,28 @@ Each shard therefore also holds a halo, the features within distance $H$ of its 
   \label{eq:halo}
 \end{equation}
 We set $H = 10$~km because the map matcher already splits a request into separate sequences wherever two consecutive points lie 10~km or more apart, so it never searches for a path across a larger gap.
-We choose $M = 64$~GB, at which every shard is a level-0 cell.
-Larger values of $M$ give larger and fewer shards, which minimizes the likelihood of cross-shard requests.
+We chose $M = 64$~GB, at which every shard is a level-0 cell.
+Smaller values of $M$ give more and smaller shards, and so more cross-shard requests.
 
 The router is a standalone service that receives MapServer requests and forwards each one to a shard.
 For each point, the router computes the point's level-$L$ S2 cell and reads that cell's entry in the shard table.
 If all points map to one shard, the router sends the whole request to that shard.
-Otherwise it sends the request to a group of servers that hold the full map, as today's servers do.
+Otherwise, the request is a cross-shard request, and the router sends it to full-map servers, which hold the whole map as today's servers do.
 
 \subsection{Experiment Design}
 \label{sec:sharding-experiments}
 
 To estimate the compute a sharded fleet needs, we load-tested MapServer on six Google Cloud machine types with 8 to 32 vCPUs.
-Each server held either the full map (about 158~GB), or a shard of it (about 17 to 66~GB).
-For each configuration, Locust replayed recorded device tracks, and we measured the highest stable throughput in requests per second (RPS), memory usage, and the time to download and build the map.
+Each server held either the full map (about 158~GB of map files) or a shard of it (about 17 to 66~GB).
+For each configuration, Locust replayed recorded device tracks, and we measured the stable throughput in requests per second (RPS), the highest throughput a server held for 10 minutes, as well as memory usage and the time to download and build the map.
 We then estimated how many servers a sharded fleet at $M = 64$~GB would need in each hour of 2026-09-16.
-Each shard receives the share of that hour's traffic whose GPS points fall in its region, measured on a fixed 1-in-1,000 sample of devices, and runs $\max(2, \lceil r_j / r^* \rceil)$ servers, where $r_j$ is its RPS and $r^*$ is the stable RPS of one server; requests that cross a border go to full-map servers, sized the same way.
+Each shard receives the share of that hour's traffic whose GPS points fall in its region, measured on a fixed 1-in-1,000 sample of devices.
+It runs $\max(2, \lceil r_j / r^* \rceil)$ servers, where $r_j$ is its RPS and $r^*$ is the stable RPS of one server.
+Cross-shard requests go to a small fleet of full-map servers.
 We compared the total with today's fleet in the same hours.
 Finally, we timed the routing step alone, in memory on a laptop, so the times exclude network latency.
 
-We then deployed the sharded system at $M = 64$~GB in a test environment: the router on an n2-standard-16 server (16 vCPUs, 64~GB), one n4-highmem-16 server per shard, and one full-map n1-highmem-32 server for requests that cross a border.
+We then deployed the sharded system at $M = 64$~GB in a test environment: the router on an n2-standard-16 server (16 vCPUs, 64~GB), one n4-highmem-16 server per shard, and one full-map n1-highmem-32 server for cross-shard requests.
 The test traffic is a set of trips drawn from one week of production GPS points, with each region's share of points matching production, as for the R-tree, and with trip sizes that follow production request sizes.
 Locust sent one request per second per user and raised the number of users in 5-minute steps.
 A step passed when throughput reached at least 95\% of the number of users, CPU stayed at or below 90\%, and each server kept at least 10\% of its memory free.
@@ -289,8 +295,9 @@ We then found the fewest full-map n1-highmem-32 servers needed to hold the same 
 
 The partition tool's tests split a small map into shards and check that each shard returns the same matched roads as the full map for test traces.
 To check the deployed system, we generated 395 synthetic tracks along the roads of one shard, each of 5 to 30 points spaced 30 to 120~m apart.
-We sent each track through the router with every method that routes by location, and sent the same request straight to a full-map server.
-The tracks fall into four groups: inside the shard and more than 10~km from its border, within 10~km of its border, within 200~m of its border, and crossing into another shard, which the router must send to the full-map servers.
+The tracks fall into four groups: 100 inside the shard and more than 10~km from its border, 100 within 10~km of its border, 95 within 200~m of its border, and 100 that cross into another shard, which the router must send to the full-map server.
+We sent each of the 295 in-shard tracks through the router with all 12 methods that route by location, and each of the 100 crossing tracks with the 9 of those methods that take several points, for 4,440 requests.
+We also sent each request straight to a full-map server.
 We compared the two answers to each request and checked the servers' request counts against the router's choices.
 
 \chapter{Results and Discussions}
@@ -334,17 +341,17 @@ To answer \ref{rq:scaling}, we ran the load test in \autoref{sec:experiments} wi
 
   \vspace{0.5ex}
   \pgfplotslegendfromname{loadlegend}
-  \caption{Load test of one MapServer instance on an n1-highmem-32 machine (32 vCPUs, 208~GB of memory), with the QuadTree and with the R-tree at node capacity 4.
+  \caption{Load test of one MapServer server on an n1-highmem-32 machine (32 vCPUs, 208~GB of memory), with the QuadTree and with the R-tree at node capacity 4.
   Each step ran for 15 minutes after a 5-minute warm-up, and 80\% of requests were map matching.
   (a)~Throughput: above 240 users the QuadTree levels off near 220 requests per second (RPS), while the R-tree's throughput keeps rising with the number of users.
   (b)~99th-percentile response time, log scale.
-  (c)~Average CPU use of the instance.
+  (c)~Average CPU use of the server.
   Both indexes failed about 0.2\% of requests at every step.}
   \label{fig:load-test}
 \end{figure}
 
 At 80--240 users, where both indexes served the same load, the R-tree used 62--70\% less CPU.
-Above 240 users, the QuadTree stalled at 216--221~RPS while the R-tree kept up; at 400 users, the R-tree's average response time was 228~ms against the QuadTree's 1,726~ms, 7.6 times faster.
+Above 240 users, the QuadTree stalled at 216--221~RPS while the R-tree sustained the offered load; at 400 users, the R-tree's average response time was 228~ms against the QuadTree's 1,726~ms, 7.6 times faster.
 Memory use showed no material change.
 In an August 2026 run of the index-level replay on an earlier build, the end-to-end response time was about 111--113~ms for every configuration, because request handling, serialization, and transport hide the sub-millisecond index work.
 The index gain therefore shows up as CPU headroom and capacity, not as faster single requests.
@@ -370,10 +377,8 @@ The index gain therefore shows up as CPU headroom and capacity, not as faster si
     R-tree (20)    & 0.0899 &  6 &   709.28 &    27.56 \\
     \bottomrule
   \end{tabular}
-\end{table}
 
-\begin{table}[!htb]
-  \centering
+  \vspace{2ex}
   \caption{Correctness of the R-tree against the QuadTree, from raw index output to customer speeding events.
   A difference is a unit for which the two indexes gave different output.}
   \label{tab:correctness}
@@ -397,15 +402,15 @@ For \ref{rq:capacity}, mean query time and over-fetch both rise from capacity 4 
 
 To check the no-regression criterion, we ran the checks in \autoref{sec:correctness-method} (\autoref{tab:correctness}).
 
-Each of the 29 differing map-matching points got a nearby road.
+Each of the 29 differing map-matching points was matched to a nearby road.
 Both indexes return the same candidate roads in a different order, and at an exact tie in path score the Viterbi decoder keeps the first one listed.
 The model prefers neither road at such a tie, so neither output is more correct, and the R-tree preserves results.
 
 In production, the release with the R-tree rolled out on 20 and 21 October 2026.
-Afterwards, CPU use per request fell by 29--58\% in every instance group, on both N2 and N4 machines.
-Because the production autoscaler scales on CPU use alone, the number of North American instances on weekday daytimes fell from about 10--13 to about 5--8.
+Afterwards, CPU use per request fell by 29--58\% in every regional group of servers, on both N2 and N4 machines.
+Because the production autoscaler scales on CPU use alone, the number of North American servers on weekday daytimes fell from about 10--13 to about 5--8.
 In Google Cloud billing, we found compute cost about \$16,000 lower from 21 October to 3 November 2026 than in the two weeks before the rollout.
-With the lower load, the team later cut the minimum number of North American instances during the nightly release window from 8 to 5, estimated to save a further \$630--820 per month.
+With the lower load, the team later cut the minimum number of North American servers during the nightly release window from 8 to 5, which we estimate saves a further \$630--820 per month.
 
 \section{Sharding Maps and Servers}
 \label{sec:sharding-results}
@@ -415,13 +420,15 @@ With the lower load, the team later cut the minimum number of North American ins
 
 To answer \ref{rq:compute}, we estimated the servers that a sharded fleet needs, with the method in \autoref{sec:sharding-experiments} (\autoref{tab:fleet}).
 In the busiest hour, the sharded fleet needs 68 servers against today's 69, but each shard server has half the vCPUs and memory of today's, so the fleet needs about half of today's peak CPU and memory.
+Most of this gap comes from sizing every server at its stable RPS, while today's autoscaler keeps servers below it: a full-map fleet sized the same way would need 32 n4-highmem-32 servers, with 1,024 vCPUs and 8,192~GB.
+Per vCPU, a shard server serves about 17\% more requests than a full-map server, but at today's traffic, the two-server minimum per shard and the full-map servers for cross-shard requests outweigh that gain.
 The estimate is rough: it rests on one load test per configuration and on servers pushed to their highest CPU with a stable RPS, but it is meant to demonstrate that we can save compute with sharding instead of trying to predict exactly how much.
 
 \begin{table}[!t]
   \centering
   \caption{Servers, vCPUs, and memory for today's fleet and for a sharded fleet at $M = 64$~GB, in the quietest and busiest hours of 2026-09-16.
-  The sharded fleet runs its shards on n4-highmem-16 servers (16 vCPUs, 128~GiB) and also runs six full-map n4-highmem-32 servers (32 vCPUs, 256~GiB), each at the stable throughput measured in its load test.
-  Today's servers have 32 vCPUs and are counted at 256~GiB each.}
+  The sharded fleet runs its shards on n4-highmem-16 servers (16 vCPUs, 128~GB) and also runs a small fleet of full-map n4-highmem-32 servers (32 vCPUs, 256~GB), each at the stable throughput measured in its load test.
+  Today's servers have 32 vCPUs and are counted at 256~GB each.}
   \label{tab:fleet}
   \begin{tabular}{@{}lrr@{}}
     \toprule
@@ -430,7 +437,7 @@ The estimate is rough: it rests on one load test per configuration and on server
     Servers, quietest hour & 32 & 25 \\
     Servers, busiest hour & 69 & 68 \\
     vCPUs, busiest hour & 2,208 & 1,184 \\
-    Memory, busiest hour (GiB) & 17,664 & 9,472 \\
+    Memory, busiest hour (GB) & 17,664 & 9,472 \\
     \bottomrule
   \end{tabular}
 
@@ -441,61 +448,60 @@ The estimate is rough: it rests on one load test per configuration and on server
   \label{tab:loadtest}
   \begin{tabular}{@{}lrrrr@{}}
     \toprule
-    Machine & Map (GB) & Stable RPS & Peak memory (GiB) & Startup (s) \\
+    Machine & Map (GB) & Stable RPS & Peak memory (GB) & Startup (s) \\
     \midrule
-    n4-highmem-32 & 16.69 & 2,483 & 41.6 & 61 \\
-                  & 31.99 & 2,439 & 66.2 & 101 \\
-                  & 47.49 & 2,752 & 87.7 & 112 \\
-                  & 65.60 & 2,910 & 111.1 & 139 \\
-                  & 157.81 (full) & 2,736 & 184.2 & 297 \\
+    n4-highmem-32 & 16.69 & 2,483 & 44.6 & 61 \\
+                  & 31.99 & 2,439 & 71.1 & 101 \\
+                  & 47.49 & 2,752 & 94.2 & 112 \\
+                  & 65.60 & 2,910 & 119.3 & 139 \\
+                  & 157.81 (full) & 2,736 & 197.7 & 297 \\
     \midrule
-    n4-highmem-16 & 16.69 & 1,533 & 36.7 & 57 \\
-                  & 31.99 & 1,505 & 60.5 & 90 \\
-                  & 47.49 & 1,598 & 83.5 & 110 \\
-                  & 65.60 & 1,600 & 91.2 & 177 \\
+    n4-highmem-16 & 16.69 & 1,533 & 39.4 & 57 \\
+                  & 31.99 & 1,505 & 64.9 & 90 \\
+                  & 47.49 & 1,598 & 89.7 & 110 \\
+                  & 65.60 & 1,600 & 97.9 & 177 \\
     \midrule
-    n2-highmem-32 & 157.81 (full) & 2,375 & 185.0 & 411 \\
+    n2-highmem-32 & 157.81 (full) & 2,375 & 198.7 & 411 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-Two load-test results explain the saving (\autoref{tab:loadtest}).
+Two load-test results explain the per-vCPU gain (\autoref{tab:loadtest}).
 Throughput follows the number of vCPUs, not the size of the map, while memory follows the size of the map, and no configuration ran out of memory.
 So a shard can run on a server with half the vCPUs and memory of today's, still serve more than half as many requests, and start in about half the time.
 
 At $M = 64$~GB, the partition has six shards, one per cube face, which hold 0.29 to 61.21~GB each with their halos.
 The halo only adds about 1\% to the largest shard.
-We use six full-map servers to serve the 0.03--0.07\% of requests that cross shard borders.
+We use a small fleet of full-map servers to serve the 0.03--0.07\% of requests that are cross-shard.
 
 Routing adds little: from a local benchmark, we estimate that the router takes 18.6~ns per point, or about 1~\textmu s for an average request of 44 points, against the 25.2~ms that a server spends on an average request.
 
 \subsection{Implementation Results}
 \label{sec:sharding-implementation}
 
-% TODO: Partition-build run time on the real map at M = 64 GB, from the tool's output.
 The identity checks in \autoref{sec:sharding-correctness} found the deployed system correct.
-Of the 4,440 requests, the router sent the 3,540 single-shard requests to the shard and the 900 crossing requests to the full-map server, and the servers' own request counts match these numbers.
+Of the 4,440 requests, the router sent the 3,540 single-shard requests to the shard and the 900 cross-shard requests to the full-map server, and the servers' own request counts match these numbers.
 No answer differed because of sharding, including for tracks within 200~m of a border.
 
 The deployed sharded system kept its throughput at no less than 95\% of the number of users up to 2,720 users, where it held 2,698.8~RPS.
 The shard that covers the busiest region, which includes southern Canada and the United States, limited it at 78--84\% CPU.
-This is the case sharding is meant for: to serve more traffic, we only need to add servers for the busiest shard, instead of servers that hold the whole world.
-Matching the same throughput took five full-map servers, with 160 vCPUs against the sharded system's 144 across eight servers, and the same total memory.
+This is the scaling behaviour that sharding is designed for: to serve more traffic, we only need to add servers for the busiest shard, instead of servers that hold the whole world.
+Matching the same throughput took five full-map servers, with 160 vCPUs against the 144 of the sharded system's eight servers (the router, six shards, and one full-map server), and the same total memory.
 Sharding did not change response times materially in these tests.
-When idle, each shard server held 1.1 to 80.5~GiB of map in memory, against 151.8~GiB for a full-map server, and the router used about 1.9 of its 16 vCPUs at 960~RPS.
-The saving at this size is small, but we expect it to grow with traffic: each step in capacity adds a full-map server with 32 vCPUs and 208~GB of memory to today's fleet, but only a shard server with 16 vCPUs and 128~GB to the sharded system, as in the estimate of \autoref{tab:fleet}.
+When idle, each shard server held 1.2 to 86.4~GB of map in memory, against 163.0~GB for a full-map server, and the router used about 1.9 of its 16 vCPUs at 960~RPS.
+The saving at this size is small, but we expect it to grow with traffic: in the test deployment, each step in capacity adds a full-map server with 32 vCPUs and 208~GB of memory, but only a shard server with 16 vCPUs and 128~GB.
 
 \chapter{Conclusions and Future Research Plans}
 \label{ch:conclusions}
 
-Within the workloads and machines tested, an STR-packed R-tree can replace the QuadTree road index of a production map-matching service, with far less work and equivalent results.
+Within the workloads and machines tested, an STR-packed R-tree can replace the QuadTree road index of a production map-matching service, with equivalent results.
 It did far less work per query at every node capacity, with capacity 4 best; under load it used 62--70\% less CPU and served 400~RPS where the QuadTree stalled near 220.
 The take-home point is that a simple bulk-loaded R-tree with small nodes removes almost all of the QuadTree's wasted geometry tests on short point-radius road queries.
-Since October 2026, the R-tree has run in production in every region, where it cut CPU use per request by 29--58\% and let the autoscaler run fewer instances.
+Since October 2026, the R-tree has run in production in every region, where it cut CPU use per request by 29--58\% and let the autoscaler run fewer servers.
 Future work could test whether OMT bulk loading~\cite{lee2003omt} speeds up queries further, and whether that gain is worth its more expensive build.
 
-For the sharding project, an S2 partition meets the goals of \ref{rq:partition}: at $M = 64$~GB, the map splits into six shards that each fit the bound, the router finds a point's shard in constant time, and in a test deployment the shards returned the same answers as a full-map server.
-For \ref{rq:compute}, we estimate that a sharded fleet needs about half of today's peak CPU and memory.
+For the sharding project, an S2 partition meets the goals of \ref{rq:partition}: at $M = 64$~GB, the map splits into six shards that each fit the bound, the router finds a point's shard in constant time, and in a test deployment the tested shard returned the same answers as a full-map server.
+For \ref{rq:compute}, a shard server serves about 17\% more requests per vCPU than a full-map server, but at today's traffic a sharded fleet needs about as much compute as a full-map fleet sized the same way; most of the estimated saving against today's fleet comes from running servers closer to their limit.
 In the test deployment, the initial version matched the throughput of five full-map servers with 144 vCPUs against their 160, a saving we expect to grow with traffic.
 The take-home point is that MapServer's throughput follows its vCPUs, not the size of its map, so a shard runs on a server with half the vCPUs and memory, and the fleet only scales the shards whose regions are busy, instead of servers that hold the whole world.
 The remaining step is to deploy the sharded system into production.
@@ -503,7 +509,5 @@ We expect no publications or patents from either project.
 
 \bibliographystyle{plain}
 \bibliography{references}
-
-\appendix
 
 \end{document}
