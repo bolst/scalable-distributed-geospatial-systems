@@ -115,7 +115,7 @@ The first project replaced the QuadTree with an R-tree~\cite{guttman1984rtrees},
 We designed the shared index interface, measured the QuadTree baseline, and implemented the R-tree.
 We also modified the existing load tests, which use the open-source load-testing tool Locust~\cite{locust}, to replay trips deterministically, built the index-level replay and comparison scripts, and ran all benchmarks, load tests, and correctness checks.
 
-The second project addressed our internship proposal's objective of sharding data across servers.
+The second project addressed our project proposal's objective of sharding data across servers.
 Every server loads the whole map: 451.8 million road features from two map providers, in about 158~GB of map files.
 Sharding splits the map into regions so that each server holds only one, and routes each request to a server that holds its region.
 We measured MapServer's memory use, traffic, and the size of its server fleet, designed the partition and the request routing, chose between two grids for the partition, benchmarked the router, ran the load tests, and estimated the compute that a sharded fleet needs.
@@ -161,6 +161,8 @@ The R-tree met all three criteria, and its CPU cut under load exceeded the 30\% 
 The QuadTree of Finkel and Bentley splits space recursively into four quadrants~\cite{finkel1974quadtrees}.
 Guttman's R-tree is a balanced tree in which each node stores the MBRs of its children and each object sits in exactly one leaf~\cite{guttman1984rtrees}.
 For static data, STR bulk loading packs full nodes from sorted vertical slices~\cite{leutenegger1997str}.
+Earlier studies compared quadtree and R-tree variants on road and other GIS data inside databases: Hoel and Samet counted disk accesses and segment tests on US road data~\cite{hoel1992qualitative}, and Kothuri et al.\ measured query and build times on polygon and point data~\cite{kothuri2002quadtree}.
+To our knowledge, no published study compares them inside a production HMM map matcher, where every GPS point issues small searches for candidate roads, or checks for identical output.
 
 We chose STR because it is a simple, fast packing method with good general-purpose query speed~\cite{leutenegger1997str}.
 The first goal was to test whether an R-tree could replace the QuadTree at all, and we expected most of the gain to come from the R-tree itself rather than from the packing method.
@@ -196,9 +198,13 @@ S2 is the geometry library under Google's global geographic database, and its ce
 We chose S2 over H3, Uber's grid of hexagons, which Uber built because all six neighbours of a hexagon lie at the same distance from its centre~\cite{h3, brodsky2018h3}.
 S2 suits a size bound better: at every level, a cell's four children cover it exactly, so splitting a cell that owns too much divides its roads among the children with nothing left over.
 Hexagons do not cleanly subdivide into seven smaller hexagons, so an H3 cell's children only approximately cover it~\cite{h3indexing}, and a region built from fine cells does not match the coarse cell above it.
+A direct lookup of a point's coarse H3 cell can therefore disagree with the region its fine cell belongs to: in our test on one million random points, it disagreed for about 6.5\% of points and sent up to 0.72\% to the wrong shard, with no error.
+Distributed spatial systems such as SpatialHadoop and GeoSpark partition data from a small sample so that each partition holds a similar number of records, and they either copy objects that cross a border to every partition they overlap or enlarge partitions to hold them~\cite{eldawy2015spatial,yu2019spatial}.
+A distributed map matcher on Spark also handles objects near partition borders~\cite{peixoto2019framework}.
+Our partition instead splits S2 cells until each cell's map files fit a byte bound, and it takes the halo width from the map matcher's own rule for splitting a trace into sequences, so the width needs no tuning.
 We split S2 cells until each owns at most $M$ bytes, and implemented a router that maps a point to its shard in $O(1)$ time.
 We then built an initial version of the whole system and ran it in a test environment, to check its accuracy and performance against today's system.
-Within the internship, the project therefore ended with a tested initial version rather than a production deployment.
+The project therefore ended with a tested initial version rather than a production deployment.
 
 To estimate the compute for \ref{rq:compute}, we load-tested MapServer servers holding parts of the map of different sizes on several machine types, and used the measured throughput and memory to size a sharded fleet for a week of production traffic.
 
@@ -263,8 +269,9 @@ Each shard therefore also holds a halo, the features within distance $H$ of its 
   \label{eq:halo}
 \end{equation}
 We set $H = 10$~km because the map matcher already splits a request into separate sequences wherever two consecutive points lie 10~km or more apart, so it never searches for a path across a larger gap.
-We chose $M = 64$~GB, at which every shard is a level-0 cell.
-Smaller values of $M$ give more and smaller shards, and so more cross-shard requests.
+No fixed halo can hold every request, however: a 44-point request reaches 1.9~km from its first point at the median and 25~km at the 99th percentile, and the longest plausible trip spans about 2,400~km, so cross-shard requests still need full-map servers to fall back to.
+We chose $M = 64$~GB to keep cross-shard requests minimal: smaller values of $M$ give more and smaller shards, and so more requests that cross a border.
+At 64~GB, every shard is a level-0 cell, which makes it the simplest partition for a first version of the sharded system.
 
 The router is a standalone service that receives MapServer requests and forwards each one to a shard.
 For each point, the router computes the point's level-$L$ S2 cell and reads that cell's entry in the shard table.
@@ -279,7 +286,7 @@ Each server held either the full map (about 158~GB of map files) or a shard of i
 For each configuration, Locust replayed recorded device tracks, and we measured the stable throughput in requests per second (RPS), the highest throughput a server held for 10 minutes, as well as memory usage and the time to download and build the map.
 We then estimated how many servers a sharded fleet at $M = 64$~GB would need in each hour of 2026-09-16.
 Each shard receives the share of that hour's traffic whose GPS points fall in its region, measured on a fixed 1-in-1,000 sample of devices.
-It runs $\max(2, \lceil r_j / r^* \rceil)$ servers, where $r_j$ is its RPS and $r^*$ is the stable RPS of one server.
+It runs $\max(2, \lceil r_j / r^* \rceil)$ servers, where $r_j$ is its RPS and $r^*$ is the stable RPS of one server; the minimum of two keeps a shard available if one of its servers fails.
 Cross-shard requests go to a small fleet of full-map servers.
 We compared the total with today's fleet in the same hours.
 Finally, we timed the routing step alone, in memory on a laptop, so the times exclude network latency.
@@ -424,7 +431,7 @@ Most of this gap comes from sizing every server at its stable RPS, while today's
 Per vCPU, a shard server serves about 17\% more requests than a full-map server, but at today's traffic, the two-server minimum per shard and the full-map servers for cross-shard requests outweigh that gain.
 The estimate is rough: it rests on one load test per configuration and on servers pushed to their highest CPU with a stable RPS, but it is meant to demonstrate that we can save compute with sharding instead of trying to predict exactly how much.
 
-\begin{table}[!t]
+\begin{table}[!b]
   \centering
   \caption{Servers, vCPUs, and memory for today's fleet and for a sharded fleet at $M = 64$~GB, in the quietest and busiest hours of 2026-09-16.
   The sharded fleet runs its shards on n4-highmem-16 servers (16 vCPUs, 128~GB) and also runs a small fleet of full-map n4-highmem-32 servers (32 vCPUs, 256~GB), each at the stable throughput measured in its load test.
@@ -504,6 +511,7 @@ For the sharding project, an S2 partition meets the goals of \ref{rq:partition}:
 For \ref{rq:compute}, a shard server serves about 17\% more requests per vCPU than a full-map server, but at today's traffic a sharded fleet needs about as much compute as a full-map fleet sized the same way; most of the estimated saving against today's fleet comes from running servers closer to their limit.
 In the test deployment, the initial version matched the throughput of five full-map servers with 144 vCPUs against their 160, a saving we expect to grow with traffic.
 The take-home point is that MapServer's throughput follows its vCPUs, not the size of its map, so a shard runs on a server with half the vCPUs and memory, and the fleet only scales the shards whose regions are busy, instead of servers that hold the whole world.
+The halo also needs no tuning, because its width comes from the map matcher's own rule for splitting a trace into sequences.
 The remaining step is to deploy the sharded system into production.
 We expect no publications or patents from either project.
 
