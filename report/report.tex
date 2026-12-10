@@ -115,11 +115,11 @@ The first project replaced the QuadTree with an R-tree~\cite{guttman1984rtrees},
 We designed the shared index interface, measured the QuadTree baseline, and implemented the R-tree.
 We also modified the existing load tests, which use the open-source load-testing tool Locust~\cite{locust}, to replay trips deterministically, built the index-level replay and comparison scripts, and ran all benchmarks, load tests, and correctness checks.
 
-The second project addressed our project proposal's objective of sharding data across servers.
+The second project focused on sharding data across servers.
 Every server loads the whole map: 451.8 million road features from two map providers, in about 158~GB of map files.
 Sharding splits the map into regions so that each server holds only one, and routes each request to a server that holds its region.
-We measured MapServer's memory use, traffic, and the size of its server fleet, designed the partition and the request routing, chose between two grids for the partition, benchmarked the router, ran the load tests, and estimated the compute that a sharded fleet needs.
-We also built an initial version of the system and tested its answers and capacity in a test environment, but at the time of writing we have not deployed it into production.
+We established a baseline for today's system, designed and built an initial version of the sharded system, benchmarked it, and estimated the compute that a sharded fleet needs.
+At the time of writing, we have not deployed it into production.
 
 \chapter{Research Goals and Outcomes}
 \label{ch:goals}
