@@ -198,7 +198,7 @@ S2 is the geometry library under Google's global geographic database, and its ce
 We chose S2 over H3, Uber's grid of hexagons, which Uber built because all six neighbours of a hexagon lie at the same distance from its centre~\cite{h3, brodsky2018h3}.
 S2 suits a size bound better: at every level, a cell's four children cover it exactly, so splitting a cell that owns too much divides its roads among the children with nothing left over.
 Hexagons do not cleanly subdivide into seven smaller hexagons, so an H3 cell's children only approximately cover it~\cite{h3indexing}, and a region built from fine cells does not match the coarse cell above it.
-A direct lookup of a point's coarse H3 cell can therefore disagree with the region its fine cell belongs to: in our test on one million random points, it disagreed for about 6.5\% of points and sent up to 0.72\% to the wrong shard, with no error.
+A direct lookup of a point's coarse H3 cell can therefore disagree with the region its fine cell belongs to: in our test on one million random points, it disagreed for about 6.5\% of points and sent up to 0.72\% to the wrong shard.
 Distributed spatial systems such as SpatialHadoop and GeoSpark partition data from a small sample so that each partition holds a similar number of records, and they either copy objects that cross a border to every partition they overlap or enlarge partitions to hold them~\cite{eldawy2015spatial,yu2019spatial}.
 A distributed map matcher on Spark also handles objects near partition borders~\cite{peixoto2019framework}.
 Our partition instead splits S2 cells until each cell's map files fit a byte bound, and it takes the halo width from the map matcher's own rule for splitting a trace into sequences, so the width needs no tuning.
